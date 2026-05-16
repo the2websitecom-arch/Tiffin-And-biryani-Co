@@ -1,0 +1,810 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8"/>
+<meta name="viewport" content="width=device-width, initial-scale=1.0"/>
+<title>Tiffin & Biryani Co</title>
+<link href="https://fonts.googleapis.com/css2?family=Abril+Fatface&family=Nunito:wght@400;500;600;700;800&display=swap" rel="stylesheet"/>
+
+<script type="module">
+import { initializeApp }   from "https://www.gstatic.com/firebasejs/10.12.0/firebase-app.js";
+import { getDatabase, ref, push, remove, onValue, update }
+                           from "https://www.gstatic.com/firebasejs/10.12.0/firebase-database.js";
+
+// ▼▼▼ PASTE YOUR FIREBASE CONFIG HERE ▼▼▼
+// Import the functions you need from the SDKs you need
+import { initializeApp } from "firebase/app";
+import { getAnalytics } from "firebase/analytics";
+// TODO: Add SDKs for Firebase products that you want to use
+// https://firebase.google.com/docs/web/setup#available-libraries
+
+// Your web app's Firebase configuration
+// For Firebase JS SDK v7.20.0 and later, measurementId is optional
+const firebaseConfig = {
+  apiKey: "AIzaSyDXmEp_dUMIPT793SwW0Y-0UaqPg-XHlbU",
+  authDomain: "restaurant-2-ccbb9.firebaseapp.com",
+  projectId: "restaurant-2-ccbb9",
+  storageBucket: "restaurant-2-ccbb9.firebasestorage.app",
+  messagingSenderId: "78404136228",
+  appId: "1:78404136228:web:90604c4448657de6ca97b1",
+  measurementId: "G-CNCGHK92SE"
+};
+
+// Initialize Firebase
+const app = initializeApp(firebaseConfig);
+const analytics = getAnalytics(app);
+// ▲▲▲ END CONFIG ▲▲▲
+
+const NOT_CONFIGURED = firebaseConfig.apiKey === "YOUR_API_KEY";
+
+let OWNER_PW = 'admin123';
+let isOwner = false;
+let menu    = {};
+let orders  = {};
+let pendingKey = null;
+let modalQty   = 1;
+let editingKey = null;
+let db, menuRef, ordersRef;
+
+const CATS = ['Tiffins','Biryani','Extras','Chinese','Noodles','Manchuria','Fast Food'];
+
+const DEFAULT_ITEMS = [];
+
+if (NOT_CONFIGURED) {
+  document.getElementById('setup-banner').style.display = 'block';
+  menu = {};
+  renderMenu(); updateStats();
+} else {
+  document.getElementById('setup-banner').style.display = 'none';
+  const app = initializeApp(firebaseConfig);
+  db        = getDatabase(app);
+  menuRef   = ref(db, 'menu');
+  ordersRef = ref(db, 'orders');
+
+  onValue(menuRef, (snap) => {
+    const data = snap.val();
+    menu = data || {};
+    renderMenu();
+    updateStats();
+  });
+
+  onValue(ordersRef, (snap) => {
+    orders = snap.val() || {};
+    updateBadge();
+    updateStats();
+    if (isOwner && document.getElementById('orders-section').classList.contains('active')) {
+      renderOrders();
+    }
+  });
+}
+
+// ── OWNER ────────────────────────────────────────────
+window.handleOwnerBtn = () => isOwner ? logoutOwner() : openLoginModal();
+
+window.openLoginModal = () => {
+  document.getElementById('pw-input').value = '';
+  document.getElementById('pw-error').style.display = 'none';
+  document.getElementById('login-modal').classList.add('open');
+  setTimeout(() => document.getElementById('pw-input').focus(), 100);
+};
+window.closeLoginModal = () => document.getElementById('login-modal').classList.remove('open');
+
+window.tryLogin = () => {
+  if (document.getElementById('pw-input').value === OWNER_PW) {
+    isOwner = true;
+    closeLoginModal();
+    applyOwnerMode();
+    if (document.getElementById('orders-section').classList.contains('active')) renderOrdersView();
+  } else {
+    document.getElementById('pw-error').style.display = 'block';
+    document.getElementById('pw-input').value = '';
+    document.getElementById('pw-input').focus();
+  }
+};
+document.getElementById('pw-input').addEventListener('keydown', e => { if (e.key === 'Enter') tryLogin(); });
+
+function logoutOwner() {
+  if (!confirm('Logout from owner mode?')) return;
+  isOwner = false;
+  applyOwnerMode();
+  renderOrdersView();
+}
+
+function applyOwnerMode() {
+  const btn = document.getElementById('owner-btn');
+  btn.classList.toggle('logged-in', isOwner);
+  document.getElementById('owner-dot-wrap').innerHTML = isOwner ? '<div class="owner-dot"></div>' : '';
+  document.getElementById('owner-btn-text').textContent = isOwner ? 'Owner ✕ Logout' : 'Owner Login';
+  document.getElementById('add-form').style.display = isOwner ? 'block' : 'none';
+  document.getElementById('change-pw-wrap').style.display = isOwner ? 'block' : 'none';
+  renderMenu();
+}
+
+// ── CHANGE PASSWORD ───────────────────────────────────
+window.openChangePw = () => {
+  document.getElementById('cpw-old').value = '';
+  document.getElementById('cpw-new').value = '';
+  document.getElementById('cpw-confirm').value = '';
+  document.getElementById('cpw-error').style.display = 'none';
+  document.getElementById('cpw-modal').classList.add('open');
+  setTimeout(() => document.getElementById('cpw-old').focus(), 100);
+};
+window.closeChangePw = () => document.getElementById('cpw-modal').classList.remove('open');
+window.saveNewPw = () => {
+  const old = document.getElementById('cpw-old').value;
+  const nw  = document.getElementById('cpw-new').value;
+  const cf  = document.getElementById('cpw-confirm').value;
+  const err = document.getElementById('cpw-error');
+  if (old !== OWNER_PW)     { err.textContent = '❌ Current password is wrong.';   err.style.display='block'; return; }
+  if (nw.length < 4)        { err.textContent = '❌ New password too short (min 4).'; err.style.display='block'; return; }
+  if (nw !== cf)            { err.textContent = '❌ Passwords do not match.';       err.style.display='block'; return; }
+  OWNER_PW = nw;
+  closeChangePw();
+  showToast('✓ Password changed!');
+};
+document.getElementById('cpw-modal').addEventListener('click', e => { if(e.target===e.currentTarget) closeChangePw(); });
+
+// ── TABS ────────────────────────────────────────────
+window.switchTab = (tab) => {
+  document.querySelectorAll('.header-tab').forEach((t,i) =>
+    t.classList.toggle('active', ['menu','orders'][i] === tab));
+  document.getElementById('menu-section').classList.toggle('active',   tab === 'menu');
+  document.getElementById('orders-section').classList.toggle('active', tab === 'orders');
+  if (tab === 'orders') renderOrdersView();
+};
+
+function renderOrdersView() {
+  document.getElementById('orders-locked').style.display  = isOwner ? 'none'  : 'block';
+  document.getElementById('orders-content').style.display = isOwner ? 'block' : 'none';
+  if (isOwner) renderOrders();
+}
+
+// ── ADD ITEM ─────────────────────────────────────────
+window.openAddForm = () => {
+  document.getElementById('add-trigger').style.display    = 'none';
+  document.getElementById('add-form-card').style.display  = 'block';
+  document.getElementById('add-form-error').style.display = 'none';
+  ['n-name','n-price'].forEach(id => document.getElementById(id).value = '');
+  document.getElementById('n-type').value = 'veg';
+  document.getElementById('n-cat').value  = 'Tiffins';
+  setTimeout(() => document.getElementById('n-name').focus(), 50);
+};
+window.closeAddForm = () => {
+  document.getElementById('add-trigger').style.display   = 'block';
+  document.getElementById('add-form-card').style.display = 'none';
+};
+window.addItem = async () => {
+  if (!isOwner) return;
+  const name     = document.getElementById('n-name').value.trim();
+  const price    = parseInt(document.getElementById('n-price').value);
+  const type     = document.getElementById('n-type').value;
+  const category = document.getElementById('n-cat').value;
+  const errEl    = document.getElementById('add-form-error');
+  if (!name)           { errEl.textContent = '⚠️ Please enter an item name.';  errEl.style.display = 'block'; return; }
+  if (!price||price<1) { errEl.textContent = '⚠️ Please enter a valid price.'; errEl.style.display = 'block'; return; }
+  errEl.style.display = 'none';
+  const newItem = {name, price, type, category, available: true};
+  if (NOT_CONFIGURED) {
+    const key = 'local_' + Date.now();
+    menu[key] = newItem;
+    renderMenu(); updateStats();
+  } else {
+    await push(menuRef, newItem);
+  }
+  closeAddForm();
+  showToast('✓ Item added!');
+};
+
+// ── TOGGLE AVAILABILITY ──────────────────────────────
+window.toggleAvailability = async (key) => {
+  if (!isOwner) return;
+  const item = menu[key];
+  if (!item) return;
+  const newVal = !(item.available !== false);
+  if (NOT_CONFIGURED) {
+    menu[key].available = newVal;
+    renderMenu();
+  } else {
+    await update(ref(db, 'menu/' + key), {available: newVal});
+  }
+  showToast(newVal ? '✅ Item turned ON' : '🔴 Item turned OFF');
+};
+
+// ── EDIT ITEM ─────────────────────────────────────────
+window.toggleEdit = (key) => {
+  if (!isOwner) return;
+  if (editingKey && editingKey !== key) {
+    const prev = document.getElementById('edit-' + editingKey);
+    if (prev) prev.style.display = 'none';
+  }
+  const el = document.getElementById('edit-' + key);
+  if (!el) return;
+  const isOpen = el.style.display === 'flex';
+  el.style.display = isOpen ? 'none' : 'flex';
+  editingKey = isOpen ? null : key;
+};
+window.saveEdit = async (key) => {
+  if (!isOwner) return;
+  const name     = document.getElementById('en-' + key).value.trim();
+  const price    = parseInt(document.getElementById('ep-' + key).value);
+  const type     = document.getElementById('et-' + key).value;
+  const category = document.getElementById('ec-' + key).value;
+  if (!name||!price) { alert('Fill all fields'); return; }
+  if (NOT_CONFIGURED) {
+    menu[key] = {...menu[key], name, price, type, category};
+    renderMenu();
+  } else {
+    await update(ref(db, 'menu/' + key), {name, price, type, category});
+  }
+  showToast('✓ Item updated');
+};
+
+// ── DELETE ────────────────────────────────────────────
+window.deleteItem = async (key) => {
+  if (!isOwner) return;
+  const item = menu[key];
+  if (!confirm('Delete "' + item.name + '"?')) return;
+  if (NOT_CONFIGURED) {
+    delete menu[key];
+    renderMenu(); updateStats();
+  } else {
+    await remove(ref(db, 'menu/' + key));
+  }
+  showToast('Deleted "' + item.name + '"');
+};
+
+// ── ORDER ─────────────────────────────────────────────
+window.openOrderModal = (key) => {
+  const item = menu[key];
+  if (!item) return;
+  if (item.available === false) { showToast('⚠️ This item is currently unavailable'); return; }
+  pendingKey = key; modalQty = 1;
+  document.getElementById('modal-item-name').textContent  = item.name;
+  document.getElementById('modal-item-price').textContent = '₹' + item.price + ' per plate';
+  document.getElementById('modal-table-no').value = '';
+  document.getElementById('table-error').style.display = 'none';
+  // Quick-select table buttons 1-12
+  const btns = document.getElementById('table-btns');
+  btns.innerHTML = '';
+  for (let t = 1; t <= 12; t++) {
+    const b = document.createElement('button');
+    b.className = 'table-quick-btn';
+    b.textContent = t;
+    b.onclick = () => {
+      document.getElementById('modal-table-no').value = t;
+      document.querySelectorAll('.table-quick-btn').forEach(x => x.classList.remove('tqb-active'));
+      b.classList.add('tqb-active');
+      document.getElementById('table-error').style.display = 'none';
+    };
+    btns.appendChild(b);
+  }
+  updateQtyDisplay();
+  document.getElementById('order-modal').classList.add('open');
+};
+window.closeOrderModal = () => {
+  document.getElementById('order-modal').classList.remove('open');
+  pendingKey = null;
+};
+window.changeQty = (d) => { modalQty = Math.max(1, Math.min(99, modalQty + d)); updateQtyDisplay(); };
+function updateQtyDisplay() {
+  document.getElementById('modal-qty-display').textContent = modalQty;
+  const item = menu[pendingKey];
+  if (item) document.getElementById('modal-total-line').textContent = 'Total: ₹' + (item.price * modalQty);
+}
+window.confirmOrder = async () => {
+  const item = menu[pendingKey];
+  if (!item) { alert('Item not found'); closeOrderModal(); return; }
+  const tableVal = document.getElementById('modal-table-no').value.trim();
+  if (!tableVal || isNaN(tableVal) || parseInt(tableVal) < 1) {
+    document.getElementById('table-error').style.display = 'block';
+    document.getElementById('modal-table-no').focus();
+    return;
+  }
+  document.getElementById('table-error').style.display = 'none';
+  const tableNo = parseInt(tableVal);
+  const entry = {
+    item: item.name, qty: modalQty, price: item.price,
+    total: item.price * modalQty,
+    tableNo: tableNo,
+    time: new Date().toLocaleTimeString([], {hour:'2-digit', minute:'2-digit'}),
+    done: false
+  };
+  if (NOT_CONFIGURED) {
+    orders['local_' + Date.now()] = entry;
+    updateBadge(); updateStats();
+    if (isOwner) renderOrders();
+  } else {
+    await push(ordersRef, entry);
+  }
+  closeOrderModal();
+  showToast('✓ Order placed — Table ' + tableNo + '!');
+};
+
+// ── ORDER MANAGEMENT ─────────────────────────────────
+window.markDone = async (key) => {
+  if (NOT_CONFIGURED) { if(orders[key]) orders[key].done = true; updateBadge(); renderOrders(); }
+  else await update(ref(db, 'orders/' + key), {done: true});
+};
+window.clearDone = async () => {
+  const done = Object.keys(orders).filter(k => orders[k].done);
+  if (!done.length) return;
+  if (NOT_CONFIGURED) { done.forEach(k => delete orders[k]); renderOrders(); }
+  else {
+    const upd = {}; done.forEach(k => upd['orders/' + k] = null);
+    await update(ref(db), upd);
+  }
+};
+
+// ── RENDER MENU ───────────────────────────────────────
+function renderMenu() {
+  let html = '';
+  CATS.forEach(cat => {
+    const items = Object.entries(menu).filter(([,v]) => v.category === cat);
+    if (!items.length) return;
+    const catColors = {
+      'Tiffins':    '#ff6b35',
+      'Biryani':    '#f7931e',
+      'Extras':     '#a8e063',
+      'Chinese':    '#e91e63',
+      'Noodles':    '#9c27b0',
+      'Manchuria':  '#00bcd4',
+      'Fast Food':  '#ffeb3b',
+    };
+    const col = catColors[cat] || '#fff';
+    html += `<div class="category-block">
+      <div class="category-label" style="color:${col};border-bottom-color:${col}33;">${cat}</div>`;
+    items.forEach(([key, item]) => {
+      const isOff = item.available === false;
+      html += `
+      <div class="menu-item ${isOff ? 'item-off' : ''}">
+        <div class="type-dot dot-${item.type}"></div>
+        <div class="item-name">${h(item.name)} ${isOff ? '<span class="off-badge">OFF</span>' : ''}</div>
+        <div class="item-price">₹${item.price}</div>
+        <div class="item-btns">
+          ${!isOff ? `<button class="btn btn-sm btn-order" onclick="openOrderModal('${key}')">+ Order</button>` : `<span class="unavail-label">Unavailable</span>`}
+          ${isOwner ? `
+          <button class="btn btn-sm ${isOff ? 'btn-turnon' : 'btn-turnoff'}" onclick="toggleAvailability('${key}')" title="${isOff ? 'Turn ON' : 'Turn OFF'}">
+            ${isOff ? '▶ ON' : '⏸ OFF'}
+          </button>
+          <button class="btn btn-sm" onclick="toggleEdit('${key}')">Edit</button>
+          <button class="btn btn-sm btn-danger" onclick="deleteItem('${key}')">Delete</button>` : ''}
+        </div>
+      </div>
+      ${isOwner ? `
+      <div class="edit-row" id="edit-${key}" style="display:none;">
+        <input id="en-${key}" value="${h(item.name)}" placeholder="Name"/>
+        <input id="ep-${key}" value="${item.price}" type="number" placeholder="Price" style="max-width:100px;"/>
+        <select id="et-${key}">
+          <option value="veg"    ${item.type==='veg'    ?'selected':''}>🟢 Veg</option>
+          <option value="nonveg" ${item.type==='nonveg' ?'selected':''}>🔴 Non-Veg</option>
+        </select>
+        <select id="ec-${key}">
+          ${CATS.map(c=>`<option ${c===item.category?'selected':''}>${c}</option>`).join('')}
+        </select>
+        <button class="btn btn-sm btn-accent" onclick="saveEdit('${key}')">Save</button>
+        <button class="btn btn-sm" onclick="toggleEdit('${key}')">Cancel</button>
+      </div>` : ''}`;
+    });
+    html += '</div>';
+  });
+  if (!Object.keys(menu).length)
+    html = `<div class="empty"><div class="empty-icon">🍽</div>No items yet.<br>Login as Owner and add some!</div>`;
+  document.getElementById('menu-list').innerHTML = html;
+}
+
+// ── RENDER ORDERS ─────────────────────────────────────
+function renderOrders() {
+  const entries = Object.entries(orders);
+  const newO  = entries.filter(([,o]) => !o.done);
+  const doneO = entries.filter(([,o]) =>  o.done);
+  let html = '';
+  if (!entries.length) {
+    html = `<div class="empty"><div class="empty-icon">📋</div>No orders yet.<br>Customers can place orders from the Menu tab!</div>`;
+  } else {
+    if (newO.length) {
+      html += `<div class="section-label">New Orders (${newO.length})</div><div class="orders-grid">`;
+      newO.forEach(([key, o]) => {
+        html += `<div class="order-card">
+          <div class="order-top">
+            <div><div class="order-name">${h(o.item)}</div><div class="order-time">${o.time}</div></div>
+            <span class="status-pill pill-new">NEW</span>
+          </div>
+          <div class="table-tag">🪑 Table ${o.tableNo || '—'}</div>
+          <div class="order-details">Qty: ${o.qty} plate${o.qty>1?'s':''} &nbsp;·&nbsp; ₹${o.price} each</div>
+          <div class="order-footer">
+            <div class="order-total">₹${o.total}</div>
+            <button class="btn btn-sm btn-success" onclick="markDone('${key}')">✓ Done</button>
+          </div>
+        </div>`;
+      });
+      html += '</div>';
+    }
+    if (doneO.length) {
+      html += `<div class="section-label" style="margin-top:1.5rem;">Completed (${doneO.length})</div><div class="orders-grid">`;
+      doneO.forEach(([, o]) => {
+        html += `<div class="order-card done">
+          <div class="order-top">
+            <div><div class="order-name">${h(o.item)}</div><div class="order-time">${o.time}</div></div>
+            <span class="status-pill pill-done">DONE</span>
+          </div>
+          <div class="table-tag">🪑 Table ${o.tableNo || '—'}</div>
+          <div class="order-details">Qty: ${o.qty} · ₹${o.price} each</div>
+          <div class="order-footer"><div class="order-total">₹${o.total}</div></div>
+        </div>`;
+      });
+      html += '</div>';
+    }
+  }
+  document.getElementById('orders-list').innerHTML = html;
+}
+
+// ── STATS / BADGE / UTILS ─────────────────────────────
+function updateStats() {
+  const mv = Object.values(menu);
+  document.getElementById('s-total').textContent  = mv.length;
+  document.getElementById('s-veg').textContent    = mv.filter(i=>i.type==='veg').length;
+  document.getElementById('s-nonveg').textContent = mv.filter(i=>i.type==='nonveg').length;
+  document.getElementById('s-orders').textContent = Object.keys(orders).length;
+}
+function updateBadge() {
+  const n = Object.values(orders).filter(o=>!o.done).length;
+  const b = document.getElementById('order-badge');
+  b.style.display = n ? 'flex' : 'none'; b.textContent = n;
+}
+function showToast(msg) {
+  const t = document.getElementById('live-toast');
+  t.textContent = msg; t.classList.add('show');
+  clearTimeout(t._t);
+  t._t = setTimeout(() => t.classList.remove('show'), 2800);
+}
+function h(s) {
+  return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
+}
+
+document.getElementById('login-modal').addEventListener('click', e => { if(e.target===e.currentTarget) closeLoginModal(); });
+document.getElementById('order-modal').addEventListener('click', e => { if(e.target===e.currentTarget) closeOrderModal(); });
+</script>
+
+<style>
+:root {
+  --bg: #fff8f0;
+  --surface: #ffffff;
+  --surface2: #fff3e8;
+  --border: rgba(0,0,0,0.09);
+  --accent: #ff6b35;
+  --accent2: #e85a24;
+  --text: #1a1008;
+  --muted: #888070;
+  --veg: #2e9e5b;
+  --nonveg: #d93a3a;
+  --danger: #d93a3a;
+  --success: #2e9e5b;
+  --radius: 14px;
+  --shadow: 0 2px 16px rgba(255,107,53,0.08);
+}
+*{box-sizing:border-box;margin:0;padding:0;}
+body{font-family:'Nunito',sans-serif;background:var(--bg);color:var(--text);min-height:100vh;}
+
+/* Colorful top gradient bar */
+.top-bar{height:5px;background:linear-gradient(90deg,#ff6b35,#f7931e,#a8e063,#00bcd4,#9c27b0,#e91e63,#ffeb3b,#ff6b35);background-size:200% 100%;animation:barflow 4s linear infinite;}
+@keyframes barflow{0%{background-position:0%}100%{background-position:200%}}
+
+header{background:#ffffff;border-bottom:1px solid var(--border);padding:0 2rem;display:flex;align-items:center;justify-content:space-between;height:70px;position:sticky;top:0;z-index:100;box-shadow:0 2px 12px rgba(0,0,0,0.07);}
+.logo-wrap{display:flex;flex-direction:column;gap:0px;}
+.logo{font-family:'Abril Fatface',serif;font-size:22px;color:var(--accent);line-height:1.1;letter-spacing:0.5px;}
+.logo-phone{font-size:11px;color:var(--muted);font-weight:600;letter-spacing:0.5px;margin-top:1px;}
+.header-right{display:flex;align-items:center;gap:10px;}
+.header-tabs{display:flex;gap:4px;}
+.header-tab{padding:8px 20px;border-radius:10px;border:none;background:transparent;color:var(--muted);font-family:'Nunito',sans-serif;font-size:14px;font-weight:700;cursor:pointer;transition:all 0.2s;position:relative;}
+.header-tab.active{background:var(--accent);color:#fff;}
+.header-tab:hover:not(.active){background:var(--surface2);color:var(--text);}
+.badge{position:absolute;top:3px;right:5px;background:#fff;color:var(--accent);font-size:9px;font-weight:800;width:17px;height:17px;border-radius:50%;display:flex;align-items:center;justify-content:center;border:2px solid var(--accent);}
+.owner-btn{height:36px;padding:0 16px;border-radius:10px;border:2px solid var(--border);background:transparent;color:var(--muted);font-family:'Nunito',sans-serif;font-size:13px;font-weight:700;cursor:pointer;transition:all 0.2s;display:flex;align-items:center;gap:6px;}
+.owner-btn:hover{color:var(--accent);border-color:var(--accent);}
+.owner-btn.logged-in{color:#fff;background:var(--accent);border-color:var(--accent);}
+.owner-dot{width:7px;height:7px;border-radius:50%;background:#fff;}
+
+.container{max-width:900px;margin:0 auto;padding:2rem 1.5rem;}
+.section{display:none;}.section.active{display:block;}
+
+.stats{display:grid;grid-template-columns:repeat(4,1fr);gap:12px;margin-bottom:2rem;}
+.stat{background:#fff;border:1px solid var(--border);border-radius:var(--radius);padding:1.2rem;text-align:center;box-shadow:var(--shadow);}
+.stat:nth-child(1) .stat-val{color:#ff6b35;}
+.stat:nth-child(2) .stat-val{color:#2e9e5b;}
+.stat:nth-child(3) .stat-val{color:#d93a3a;}
+.stat:nth-child(4) .stat-val{color:#9c27b0;}
+.stat-val{font-family:'Abril Fatface',serif;font-size:30px;line-height:1;}
+.stat-label{font-size:11px;color:var(--muted);margin-top:6px;text-transform:uppercase;letter-spacing:1px;font-weight:700;}
+
+.btn{height:40px;padding:0 18px;border-radius:9px;border:1.5px solid var(--border);background:var(--surface);color:var(--text);font-family:'Nunito',sans-serif;font-size:14px;font-weight:700;cursor:pointer;transition:all 0.18s;white-space:nowrap;}
+.btn:hover{background:var(--surface2);}
+.btn:active{transform:scale(0.97);}
+.btn-accent{background:var(--accent);color:#fff;border-color:var(--accent);}
+.btn-accent:hover{background:var(--accent2);border-color:var(--accent2);}
+.btn-sm{height:32px;padding:0 12px;font-size:12px;border-radius:8px;}
+.btn-danger{color:var(--danger);border-color:rgba(217,58,58,0.25);}
+.btn-danger:hover{background:rgba(217,58,58,0.08);}
+.btn-success{color:var(--success);border-color:rgba(46,158,91,0.25);}
+.btn-success:hover{background:rgba(46,158,91,0.08);}
+.btn-order{background:linear-gradient(135deg,#ff6b35,#f7931e);color:#fff;border:none;}
+.btn-order:hover{opacity:0.9;}
+.btn-turnoff{color:#ff6b35;border-color:rgba(255,107,53,0.3);background:#fff6f2;}
+.btn-turnoff:hover{background:#ffebe1;}
+.btn-turnon{color:#2e9e5b;border-color:rgba(46,158,91,0.3);background:#f0fdf5;}
+.btn-turnon:hover{background:#dcf5e7;}
+
+.category-block{margin-bottom:1.8rem;background:#fff;border-radius:var(--radius);padding:1.2rem 1.4rem;box-shadow:var(--shadow);border:1px solid var(--border);}
+.category-label{font-size:11px;text-transform:uppercase;letter-spacing:2px;font-weight:800;padding-bottom:10px;border-bottom:2px solid;margin-bottom:8px;}
+.menu-item{display:flex;align-items:center;padding:12px 0;border-bottom:1px dashed var(--border);gap:12px;}
+.menu-item:last-of-type{border-bottom:none;padding-bottom:0;}
+.menu-item.item-off{opacity:0.5;}
+.type-dot{width:10px;height:10px;border-radius:50%;flex-shrink:0;border:2px solid transparent;}
+.dot-veg{background:var(--veg);border-color:#c6efd9;}
+.dot-nonveg{background:var(--nonveg);border-color:#ffd6d6;}
+.item-name{font-size:15px;font-weight:700;flex:1;color:var(--text);}
+.off-badge{display:inline-block;background:#ffeaea;color:#d93a3a;font-size:10px;font-weight:800;padding:1px 7px;border-radius:20px;border:1px solid #ffd0d0;margin-left:6px;letter-spacing:1px;}
+.unavail-label{font-size:11px;color:#d93a3a;font-weight:700;background:#ffeaea;padding:3px 10px;border-radius:20px;}
+.item-price{font-family:'Abril Fatface',serif;font-size:17px;color:var(--accent);margin-right:8px;min-width:65px;text-align:right;}
+.item-btns{display:flex;gap:6px;flex-wrap:wrap;}
+
+.edit-row{flex-wrap:wrap;gap:8px;align-items:center;background:var(--surface2);border-radius:10px;padding:12px;margin-bottom:2px;}
+.edit-row input,.edit-row select{flex:1;min-width:100px;height:36px;padding:0 10px;background:#fff;border:1.5px solid var(--border);border-radius:8px;color:var(--text);font-family:'Nunito',sans-serif;font-size:13px;outline:none;font-weight:600;}
+.edit-row input:focus,.edit-row select:focus{border-color:var(--accent);}
+
+.change-pw-btn{margin-bottom:1.5rem;}
+
+.section-label{font-size:11px;text-transform:uppercase;letter-spacing:2px;color:var(--muted);margin-bottom:12px;font-weight:800;}
+.orders-grid{display:grid;grid-template-columns:1fr 1fr;gap:12px;}
+.order-card{background:#fff;border:1px solid var(--border);border-radius:var(--radius);padding:1.2rem;box-shadow:var(--shadow);}
+.order-card.done{opacity:0.5;}
+.order-top{display:flex;justify-content:space-between;align-items:flex-start;margin-bottom:10px;}
+.order-name{font-size:16px;font-weight:800;}
+.order-time{font-size:11px;color:var(--muted);font-weight:600;}
+.order-details{font-size:13px;color:var(--muted);margin-bottom:12px;font-weight:600;}
+.order-footer{display:flex;justify-content:space-between;align-items:center;}
+.order-total{font-family:'Abril Fatface',serif;font-size:20px;color:var(--accent);}
+.status-pill{padding:4px 11px;border-radius:20px;font-size:11px;font-weight:800;letter-spacing:0.5px;}
+.pill-new{background:linear-gradient(135deg,#fff3e0,#ffe0b2);color:#e65100;border:1px solid #ffcc80;}
+.pill-done{background:linear-gradient(135deg,#e8f5e9,#c8e6c9);color:#1b5e20;border:1px solid #a5d6a7;}
+
+.sec-header{display:flex;justify-content:space-between;align-items:center;margin-bottom:1rem;}
+.sec-title{font-family:'Abril Fatface',serif;font-size:22px;color:var(--accent);}
+.empty{text-align:center;padding:3rem;color:var(--muted);font-size:14px;border:2px dashed var(--border);border-radius:var(--radius);font-weight:600;}
+.empty-icon{font-size:36px;margin-bottom:10px;}
+.locked-msg{text-align:center;padding:3rem;border:2px dashed rgba(255,107,53,0.2);border-radius:var(--radius);color:var(--muted);font-size:14px;font-weight:600;}
+.locked-icon{font-size:44px;margin-bottom:14px;}
+.locked-msg strong{color:var(--accent);}
+
+.modal-overlay{display:none;position:fixed;inset:0;background:rgba(0,0,0,0.45);backdrop-filter:blur(4px);z-index:200;align-items:center;justify-content:center;}
+.modal-overlay.open{display:flex;}
+.modal{background:#fff;border:1px solid var(--border);border-radius:var(--radius);padding:2rem;width:380px;box-shadow:0 20px 60px rgba(0,0,0,0.18);}
+.modal-title{font-family:'Abril Fatface',serif;font-size:24px;color:var(--accent);margin-bottom:6px;}
+.modal-sub{font-size:13px;color:var(--muted);margin-bottom:1.5rem;font-weight:600;}
+.modal label{font-size:12px;color:var(--muted);display:block;margin-bottom:6px;font-weight:800;text-transform:uppercase;letter-spacing:1px;}
+.modal input{width:100%;height:44px;padding:0 14px;background:var(--surface2);border:1.5px solid var(--border);border-radius:9px;color:var(--text);font-size:15px;font-family:'Nunito',sans-serif;outline:none;margin-bottom:12px;font-weight:600;}
+.modal input:focus{border-color:var(--accent);}
+.modal-btns{display:flex;gap:10px;margin-top:6px;}
+.modal-btns .btn{flex:1;height:44px;}
+.error-msg{font-size:12px;color:var(--danger);margin-bottom:10px;display:none;font-weight:700;background:#ffeaea;padding:8px 12px;border-radius:8px;}
+
+/* Qty controls in order modal */
+.qty-row{display:flex;align-items:center;justify-content:center;margin-bottom:12px;gap:0;}
+.qty-btn{width:52px;height:52px;border:1.5px solid var(--border);background:var(--surface2);color:var(--text);font-size:26px;cursor:pointer;font-family:'Nunito',sans-serif;font-weight:700;transition:all 0.15s;}
+.qty-btn:first-child{border-radius:12px 0 0 12px;}
+.qty-btn:last-child{border-radius:0 12px 12px 0;}
+.qty-btn:hover{background:var(--accent);color:#fff;border-color:var(--accent);}
+.qty-display{width:80px;height:52px;border-top:1.5px solid var(--border);border-bottom:1.5px solid var(--border);background:#fff;display:flex;align-items:center;justify-content:center;font-family:'Abril Fatface',serif;font-size:28px;color:var(--accent);}
+
+.table-quick-btn{width:36px;height:36px;border-radius:8px;border:1.5px solid var(--border);background:var(--surface2);color:var(--text);font-family:'Nunito',sans-serif;font-size:13px;font-weight:700;cursor:pointer;transition:all 0.15s;flex-shrink:0;}
+.table-quick-btn:hover{border-color:var(--accent);color:var(--accent);}
+.tqb-active{background:var(--accent)!important;color:#fff!important;border-color:var(--accent)!important;}
+.table-tag{display:inline-block;background:linear-gradient(135deg,#fff3e0,#ffe0b2);color:#e65100;font-size:12px;font-weight:800;padding:3px 10px;border-radius:20px;border:1px solid #ffcc80;margin-bottom:8px;}
+#live-toast{position:fixed;bottom:24px;left:50%;transform:translateX(-50%) translateY(16px);background:#fff;border:2px solid var(--accent);color:var(--accent);padding:11px 24px;border-radius:30px;font-size:13px;font-weight:800;opacity:0;transition:all 0.28s;z-index:999;pointer-events:none;box-shadow:0 4px 20px rgba(255,107,53,0.2);}
+#live-toast.show{opacity:1;transform:translateX(-50%) translateY(0);}
+
+#setup-banner{display:none;background:#fff5f0;border:1.5px solid rgba(255,107,53,0.3);border-radius:var(--radius);padding:1.2rem 1.4rem;margin-bottom:1.5rem;font-size:13px;color:#c0522a;line-height:1.8;font-weight:600;}
+#setup-banner strong{display:block;color:var(--accent);font-size:14px;margin-bottom:4px;font-weight:800;}
+#setup-banner code{background:rgba(0,0,0,0.07);padding:1px 6px;border-radius:4px;font-size:12px;color:var(--text);}
+#setup-banner a{color:var(--accent);}
+
+.add-form-inner{background:#fff;border:2px solid rgba(255,107,53,0.2);border-radius:var(--radius);padding:1.5rem;margin-bottom:1.5rem;box-shadow:var(--shadow);}
+.form-grid{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-bottom:12px;}
+.form-label{font-size:11px;color:var(--muted);margin-bottom:6px;text-transform:uppercase;letter-spacing:1px;font-weight:800;}
+.form-input{width:100%;height:42px;padding:0 12px;background:var(--surface2);border:1.5px solid var(--border);border-radius:9px;color:var(--text);font-family:'Nunito',sans-serif;font-size:14px;outline:none;font-weight:600;}
+.form-input:focus{border-color:var(--accent);}
+
+@media(max-width:600px){
+  .stats{grid-template-columns:repeat(2,1fr);}
+  .orders-grid{grid-template-columns:1fr;}
+  header{padding:0 1rem;height:60px;}
+  .logo{font-size:18px;}
+  .container{padding:1.2rem 1rem;}
+  .item-btns{flex-wrap:wrap;}
+}
+</style>
+</head>
+<body>
+
+<div class="top-bar"></div>
+
+<header>
+  <div class="logo-wrap">
+    <div class="logo">🍛 Tiffin &amp; Biryani Co</div>
+    <div class="logo-phone">📞 913393304</div>
+  </div>
+  <div class="header-right">
+    <div class="header-tabs">
+      <button class="header-tab active" onclick="switchTab('menu')">Menu</button>
+      <button class="header-tab" onclick="switchTab('orders')">
+        Orders
+        <span class="badge" id="order-badge" style="display:none;"></span>
+      </button>
+    </div>
+    <button class="owner-btn" id="owner-btn" onclick="handleOwnerBtn()">
+      <span id="owner-dot-wrap"></span>
+      <span id="owner-btn-text">Owner Login</span>
+    </button>
+  </div>
+</header>
+
+<div class="container">
+
+  <!-- MENU SECTION -->
+  <div id="menu-section" class="section active">
+
+    <div id="setup-banner">
+      <strong>⚠️ Firebase Setup Required — Read the instructions at the top of this file</strong>
+      Open this file in a code editor, find <code>firebaseConfig</code>, and paste your Firebase project values.<br>
+      Once done, owner changes will instantly appear for ALL customers on ANY device.<br>
+      <a href="https://console.firebase.google.com" target="_blank">→ Go to Firebase Console (free)</a>
+    </div>
+
+    <div class="stats">
+      <div class="stat"><div class="stat-val" id="s-total">0</div><div class="stat-label">Items</div></div>
+      <div class="stat"><div class="stat-val" id="s-veg">0</div><div class="stat-label">Veg</div></div>
+      <div class="stat"><div class="stat-val" id="s-nonveg">0</div><div class="stat-label">Non-Veg</div></div>
+      <div class="stat"><div class="stat-val" id="s-orders">0</div><div class="stat-label">Orders</div></div>
+    </div>
+
+    <!-- Add Item -->
+    <div id="add-form" style="display:none;">
+      <div id="change-pw-wrap" style="display:none;margin-bottom:1rem;">
+        <button class="btn btn-sm" onclick="openChangePw()" style="border-color:rgba(255,107,53,0.35);color:var(--accent);">🔑 Change Password</button>
+      </div>
+      <div id="add-trigger" style="margin-bottom:1.5rem;">
+        <button class="btn btn-accent" onclick="openAddForm()" style="display:flex;align-items:center;gap:8px;height:46px;padding:0 22px;font-size:15px;">
+          <span style="font-size:22px;line-height:1;">+</span> Add New Item
+        </button>
+      </div>
+      <div id="add-form-card" style="display:none;">
+        <div class="add-form-inner">
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:1.2rem;">
+            <div style="font-family:'Abril Fatface',serif;font-size:20px;color:var(--accent);">New Menu Item</div>
+            <button onclick="closeAddForm()" style="background:none;border:none;color:var(--muted);font-size:22px;cursor:pointer;">✕</button>
+          </div>
+          <div class="form-grid">
+            <div>
+              <div class="form-label">Item Name</div>
+              <input id="n-name" class="form-input" placeholder="e.g. Chicken Biryani"/>
+            </div>
+            <div>
+              <div class="form-label">Price (₹)</div>
+              <input id="n-price" class="form-input" placeholder="e.g. 120" type="number"/>
+            </div>
+            <div>
+              <div class="form-label">Type</div>
+              <select id="n-type" class="form-input">
+                <option value="veg">🟢 Vegetarian</option>
+                <option value="nonveg">🔴 Non-Vegetarian</option>
+              </select>
+            </div>
+            <div>
+              <div class="form-label">Category</div>
+              <select id="n-cat" class="form-input">
+                <option>Tiffins</option>
+                <option>Biryani</option>
+                <option>Extras</option>
+                <option>Chinese</option>
+                <option>Noodles</option>
+                <option>Manchuria</option>
+                <option>Fast Food</option>
+              </select>
+            </div>
+          </div>
+          <div id="add-form-error" style="display:none;font-size:13px;color:var(--danger);margin-bottom:10px;font-weight:700;background:#ffeaea;padding:8px 12px;border-radius:8px;"></div>
+          <div style="display:flex;gap:10px;justify-content:flex-end;">
+            <button class="btn" onclick="closeAddForm()">Cancel</button>
+            <button class="btn btn-accent" onclick="addItem()" style="padding:0 26px;">💾 Save Item</button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div id="menu-list"><div class="empty"><div class="empty-icon">⏳</div>Loading menu…</div></div>
+  </div>
+
+  <!-- ORDERS SECTION -->
+  <div id="orders-section" class="section">
+    <div id="orders-locked" style="display:none;" class="locked-msg">
+      <div class="locked-icon">🔒</div>
+      <div>Orders are only visible to the <strong>Owner</strong></div>
+      <button class="btn btn-accent btn-sm" style="margin-top:16px;" onclick="openLoginModal()">Login as Owner</button>
+    </div>
+    <div id="orders-content" style="display:none;">
+      <div class="sec-header">
+        <div class="sec-title">Incoming Orders</div>
+        <button class="btn btn-sm" onclick="clearDone()">Clear Completed</button>
+      </div>
+      <div id="orders-list"></div>
+    </div>
+  </div>
+
+</div>
+
+<!-- LOGIN MODAL -->
+<div class="modal-overlay" id="login-modal">
+  <div class="modal">
+    <div class="modal-title">Owner Login 🔑</div>
+    <div class="modal-sub">Enter password to access owner features</div>
+    <label>Password</label>
+    <input type="password" id="pw-input" placeholder="••••••••"/>
+    <div class="error-msg" id="pw-error">❌ Wrong password. Try again.</div>
+    <div class="modal-btns">
+      <button class="btn" onclick="closeLoginModal()">Cancel</button>
+      <button class="btn btn-accent" onclick="tryLogin()">Login</button>
+    </div>
+  </div>
+</div>
+
+<!-- CHANGE PASSWORD MODAL -->
+<div class="modal-overlay" id="cpw-modal">
+  <div class="modal">
+    <div class="modal-title">Change Password 🔐</div>
+    <div class="modal-sub">Update your owner login password</div>
+    <label>Current Password</label>
+    <input type="password" id="cpw-old" placeholder="••••••••"/>
+    <label>New Password</label>
+    <input type="password" id="cpw-new" placeholder="Min 4 characters"/>
+    <label>Confirm New Password</label>
+    <input type="password" id="cpw-confirm" placeholder="Repeat new password"/>
+    <div class="error-msg" id="cpw-error"></div>
+    <div class="modal-btns">
+      <button class="btn" onclick="closeChangePw()">Cancel</button>
+      <button class="btn btn-accent" onclick="saveNewPw()">✓ Save</button>
+    </div>
+  </div>
+</div>
+
+<!-- ORDER MODAL -->
+<div class="modal-overlay" id="order-modal">
+  <div class="modal">
+    <div class="modal-title" id="modal-item-name"></div>
+    <div class="modal-sub"  id="modal-item-price"></div>
+
+    <!-- Table Number -->
+    <div style="margin-bottom:16px;">
+      <label style="display:block;font-size:11px;color:var(--muted);font-weight:800;text-transform:uppercase;letter-spacing:1px;margin-bottom:8px;">🪑 Table Number</label>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;" id="table-btns"></div>
+      <div style="display:flex;align-items:center;gap:8px;margin-top:10px;">
+        <input id="modal-table-no" type="number" min="1" max="99" placeholder="Or type table no." style="flex:1;height:42px;padding:0 12px;background:var(--surface2);border:1.5px solid var(--border);border-radius:9px;color:var(--text);font-family:'Nunito',sans-serif;font-size:15px;font-weight:700;outline:none;"/>
+      </div>
+      <div id="table-error" style="display:none;font-size:12px;color:var(--danger);font-weight:700;margin-top:6px;">⚠️ Please enter a table number.</div>
+    </div>
+
+    <label style="display:block;font-size:11px;color:var(--muted);font-weight:800;text-transform:uppercase;letter-spacing:1px;margin-bottom:8px;">Quantity</label>
+    <div class="qty-row">
+      <button class="qty-btn" onclick="changeQty(-1)">−</button>
+      <div class="qty-display" id="modal-qty-display">1</div>
+      <button class="qty-btn" onclick="changeQty(1)">+</button>
+    </div>
+    <div id="modal-total-line" style="text-align:center;font-size:14px;color:var(--muted);margin-bottom:16px;min-height:20px;font-weight:700;"></div>
+    <div class="modal-btns">
+      <button class="btn" onclick="closeOrderModal()">Cancel</button>
+      <button class="btn btn-accent" onclick="confirmOrder()">Place Order</button>
+    </div>
+  </div>
+</div>
+
+<div id="live-toast"></div>
+</body>
+</html>
